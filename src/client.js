@@ -6,7 +6,11 @@ const STYLE_ID = ID + "-style";
 const STORAGE_KEY = "dsh-spark-motion:kind";
 const SIZE_ATTR = "data-dsh-spark-size";
 const SIZE_KEY = "dsh-spark-motion:size";
+const ACTIVITY_ATTR = "data-dsh-spark-activity";
+const FOLLOW_KEY = "dsh-spark-motion:follow";
 const KINDS = ["dsh", "classic", "new"];
+/** The classic spark has a state per activity; `new` has a single one. */
+const ACTIVITIES = ["thinking", "writing", "waiting"];
 
 // DSH sizes the running icon at calc(14px + font delta); 14px reads small next to
 // the status text, so the Claude marks let you pick their box independently.
@@ -30,7 +34,12 @@ const e = React.createElement;
 
 let current = "dsh";
 let currentSize = DEFAULT_SIZE;
+let currentFollow = true;
+let currentActivity = "thinking";
 const listeners = new Set();
+
+let observer = null;
+let rafId = 0;
 
 function normalize(kind) {
   return KINDS.indexOf(kind) === -1 ? "dsh" : kind;
@@ -43,6 +52,102 @@ function normalizeSize(size) {
 function sizePx(size) {
   const found = SIZES.filter(function (entry) { return entry.key === size; })[0];
   return found ? found.px : 20;
+}
+
+function normalizeFollow(value) {
+  return value === "0" || value === false ? false : true;
+}
+
+/**
+ * Which Claude state matches what DSH is doing right now.
+ *
+ * Signals are read from the DOM the chat package already renders, using class
+ * SUFFIXES (`thinkBody`, `runningIcon`) rather than hashed names, so a rebuild
+ * does not break the match:
+ *
+ *   [data-tool="ask_user_question"][data-state="running"]  -> waiting (blocked on you)
+ *   any other [data-state="running"]                        -> writing (a tool is at work)
+ *   [data-streaming] inside a reasoning row                 -> thinking (model deliberating)
+ *   [data-streaming] anywhere else                          -> writing (emitting text)
+ *   nothing running                                         -> thinking (fallback)
+ */
+function detectActivity() {
+  const doc = typeof document === "undefined" ? null : document;
+  if (!doc || typeof doc.querySelectorAll !== "function") return "thinking";
+
+  const running = doc.querySelectorAll('[data-state="running"]');
+  if (running.length > 0) {
+    for (let i = 0; i < running.length; i += 1) {
+      const node = running[i];
+      const tool = node && typeof node.getAttribute === "function" ? node.getAttribute("data-tool") : null;
+      if (tool === "ask_user_question") return "waiting";
+    }
+    return "writing";
+  }
+
+  const streaming = doc.querySelectorAll("[data-streaming]");
+  for (let i = 0; i < streaming.length; i += 1) {
+    const node = streaming[i];
+    let inReasoning = false;
+    if (node && typeof node.closest === "function") {
+      // The reasoning row carries its own `thinkBody`; a plain answer does not.
+      inReasoning = node.closest('[class*="thinkBody"]') !== null;
+      if (!inReasoning) {
+        const scope = node.closest('[class*="ijfCxa_"], [class*="_root"]');
+        inReasoning = !!(scope && typeof scope.querySelector === "function" && scope.querySelector('[class*="thinkBody"]'));
+      }
+    }
+    if (!inReasoning) return "writing";
+    return "thinking";
+  }
+
+  return "thinking";
+}
+
+function paintActivity(activity) {
+  currentActivity = activity;
+  const root = document.documentElement;
+  if (!root) return;
+  if (current === "dsh") root.removeAttribute(ACTIVITY_ATTR);
+  else root.setAttribute(ACTIVITY_ATTR, activity);
+}
+
+function refreshActivity() {
+  const next = detectActivity();
+  if (next !== currentActivity) paintActivity(next);
+}
+
+function scheduleRefresh() {
+  if (rafId) return;
+  const raf =
+    typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame
+      : function (fn) {
+          return setTimeout(fn, 16);
+        };
+  rafId = raf(function () {
+    rafId = 0;
+    refreshActivity();
+  });
+}
+
+/** Watch only while a kind is selected that actually varies by activity. */
+function syncObserver() {
+  const shouldWatch = current === "classic" && currentFollow && typeof MutationObserver === "function";
+  if (shouldWatch && observer === null) {
+    observer = new MutationObserver(scheduleRefresh);
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["data-state", "data-streaming", "data-tool"],
+    });
+    return;
+  }
+  if (!shouldWatch && observer !== null) {
+    observer.disconnect();
+    observer = null;
+  }
 }
 
 function readStored() {
@@ -58,6 +163,22 @@ function persist(kind) {
     window.localStorage.setItem(STORAGE_KEY, kind);
   } catch {
     /* private mode / storage disabled — preference simply will not survive a reload */
+  }
+}
+
+function readStoredFollow() {
+  try {
+    return normalizeFollow(window.localStorage.getItem(FOLLOW_KEY));
+  } catch {
+    return true;
+  }
+}
+
+function persistFollow(value) {
+  try {
+    window.localStorage.setItem(FOLLOW_KEY, value ? "1" : "0");
+  } catch {
+    /* non-fatal */
   }
 }
 
@@ -81,6 +202,12 @@ function paint(kind) {
   current = kind;
   const root = document.documentElement;
   if (root) root.setAttribute(ATTR, kind);
+  syncObserver();
+  if (kind === "classic" && currentFollow) {
+    refreshActivity();
+  } else if (root) {
+    root.removeAttribute(ACTIVITY_ATTR);
+  }
 }
 
 function paintSize(size) {
@@ -92,7 +219,7 @@ function paintSize(size) {
 function notify() {
   listeners.forEach(function (fn) {
     try {
-      fn(current, currentSize);
+      fn(current, currentSize, currentFollow);
     } catch {
       /* a broken subscriber must not break the toggle */
     }
@@ -112,6 +239,20 @@ function setSize(size) {
   if (next === currentSize) return;
   paintSize(next);
   persistSize(next);
+  notify();
+}
+
+function setFollow(value) {
+  const next = normalizeFollow(value ? "1" : "0");
+  if (next === currentFollow) return;
+  currentFollow = next;
+  persistFollow(next);
+  syncObserver();
+  if (next && current === "classic") refreshActivity();
+  else {
+    const root = document.documentElement;
+    if (root) root.removeAttribute(ACTIVITY_ATTR);
+  }
   notify();
 }
 
@@ -201,6 +342,12 @@ async function checkForUpdates() {
   return { failed: false, version: latest, newer: isNewer(latest, VERSION) };
 }
 
+const ACTIVITY_LABELS = {
+  thinking: "思考中",
+  writing: "生成 / 工具中",
+  waiting: "等你确认",
+};
+
 const OPTIONS = [
   {
     kind: "dsh",
@@ -210,7 +357,7 @@ const OPTIONS = [
   {
     kind: "classic",
     zh: "Claude 经典星芒",
-    en: "Claude classic spark — 9 frames, 90ms each",
+    en: "Claude classic spark — 3 states, matches what it is doing",
   },
   {
     kind: "new",
@@ -235,14 +382,19 @@ function TailGlyph() {
   );
 }
 
+/** kind -> the sprite key its preview should animate. */
+const PREVIEW_KEY = { classic: "classic-thinking", new: "new" };
+
 function Preview(props) {
   if (props.kind === "dsh") return e(TailGlyph);
-  return e("span", { "data-dsh-spark-pv": props.kind });
+  return e("span", { "data-dsh-spark-pv": PREVIEW_KEY[props.kind] || props.kind });
 }
 
 function SparkSection() {
   const [kind, setLocal] = React.useState(current);
   const [size, setLocalSize] = React.useState(currentSize);
+  const [follow, setLocalFollow] = React.useState(currentFollow);
+  const [activity, setLocalActivity] = React.useState(currentActivity);
   const [update, setUpdate] = React.useState(function () {
     const cached = readCachedLatest();
     return cached ? { version: cached.version, at: cached.at, newer: isNewer(cached.version, VERSION) } : null;
@@ -254,6 +406,8 @@ function SparkSection() {
       const fn = function () {
         setLocal(current);
         setLocalSize(currentSize);
+        setLocalFollow(currentFollow);
+        setLocalActivity(currentActivity);
       };
       listeners.add(fn);
       return function () {
@@ -296,6 +450,23 @@ function SparkSection() {
       alive = false;
     };
   }, []);
+
+  React.useEffect(
+    function () {
+      if (kind !== "classic" || !follow) return;
+      const timer = setInterval(function () {
+        const next = detectActivity();
+        if (next !== currentActivity) {
+          paintActivity(next);
+          setLocalActivity(next);
+        }
+      }, 400);
+      return function () {
+        clearInterval(timer);
+      };
+    },
+    [kind, follow],
+  );
 
   const hasNewer = !!(update && update.newer);
   const checkedRecently = !!(update && update.version);
@@ -364,6 +535,30 @@ function SparkSection() {
       ),
       e("span", { className: "dshspark-sizeval" }, sizePx(size) + "px"),
     ),
+    kind === "classic"
+      ? e(
+          "label",
+          { className: "dshspark-switch" },
+          e("input", {
+            type: "checkbox",
+            checked: follow,
+            onChange: function (event) {
+              setFollow(event.target.checked);
+            },
+          }),
+          e(
+            "span",
+            { className: "dshspark-switch-text" },
+            e("span", { className: "dshspark-switch-title" }, "跟随活动状态"),
+            e(
+              "span",
+              { className: "dshspark-switch-sub" },
+              "思考时是星芒开合，跑工具/写内容时换动作，等你回答时用慢速呼吸。" +
+                (follow ? " 当前：" + ACTIVITY_LABELS[activity] : " 已关闭，固定为思考。"),
+            ),
+          ),
+        )
+      : null,
     e(
       "p",
       { className: "dshspark-note" },
@@ -425,6 +620,7 @@ function SparkSection() {
 
 function apply(ctx) {
   ensureStyle();
+  currentFollow = readStoredFollow();
   paint(readStored());
   paintSize(readStoredSize());
 
@@ -448,6 +644,9 @@ exports.inject = ["slots"];
 exports.setKind = setKind;
 exports.setSize = setSize;
 exports.SIZES = SIZES;
+exports.setFollow = setFollow;
+exports.ACTIVITIES = ACTIVITIES;
+exports.detectActivity = detectActivity;
 exports.KINDS = KINDS;
 exports.VERSION = VERSION;
 exports.REPO_URL = REPO_URL;

@@ -19,14 +19,20 @@ const appended = [];
 const attributes = new Map();
 const store = new Map();
 
+// A DOM stub rich enough for the activity detector: settable attributes, a query
+// surface the test drives by hand, and no MutationObserver (so no live observation).
+let queryResults = {};
+
 const document = {
   documentElement: {
     setAttribute: (k, v) => attributes.set(k, v),
     getAttribute: (k) => attributes.get(k) ?? null,
+    removeAttribute: (k) => attributes.delete(k),
   },
   head: { appendChild: (node) => appended.push(node) },
   getElementById: () => null,
   createElement: () => ({ dataset: {}, textContent: '', id: '' }),
+  querySelectorAll: (selector) => queryResults[selector] ?? [],
 };
 
 const window = {
@@ -115,12 +121,13 @@ assert.match(css, /runningWhaleStill/, 'must hide the shipped still whale');
 assert.match(css, /data-dsh-spark-kind="classic"/, 'must scope by kind attribute');
 assert.match(css, /data-dsh-spark-kind="new"/, 'must scope by kind attribute');
 assert.match(css, /prefers-reduced-motion: no-preference/, 'must respect reduced motion');
-assert.match(css, /@keyframes dshspark-classic/, 'needs classic keyframes');
-assert.match(css, /@keyframes dshspark-new/, 'needs dots keyframes');
+for (const name of ['classic-thinking', 'classic-writing', 'classic-waiting', 'new']) {
+  assert.match(css, new RegExp(`@keyframes dshspark-${name}`), `needs ${name} keyframes`);
+}
 
 // embedded assets
 const dataUris = css.match(/data:image\/(svg\+xml|webp);base64,[A-Za-z0-9+/=]+/g) ?? [];
-assert.equal(dataUris.length, 2, 'both sprites must be inlined, and nothing else');
+assert.equal(dataUris.length, 4, 'all four sprite strips must be inlined, and nothing else');
 assert.ok(
   dataUris.some((u) => u.startsWith('data:image/svg+xml')),
   'classic spark ships as SVG',
@@ -152,15 +159,23 @@ function checkKeyframes(name, frames) {
   }
   return stops.length;
 }
-checkKeyframes('dshspark-classic', 9);
+checkKeyframes('dshspark-classic-thinking', 9);
+checkKeyframes('dshspark-classic-writing', 8);
+checkKeyframes('dshspark-classic-waiting', 16);
 checkKeyframes('dshspark-new', 110);
 
 // mask-size must be N * 100%
-assert.match(css, /mask-size:100% 900%/, 'classic strip is 9 icon-heights');
+assert.match(css, /mask-size:100% 900%/, 'classic thinking strip is 9 icon-heights');
+assert.match(css, /mask-size:100% 800%/, 'classic writing strip is 8 icon-heights');
+assert.match(css, /mask-size:100% 1600%/, 'classic waiting strip is 16 icon-heights');
 assert.match(css, /mask-size:100% 11000%/, 'dots strip is 110 icon-heights');
 
 // ---- timing ----------------------------------------------------------------
-assert.match(css, /dshspark-classic 810ms steps\(1,end\) infinite/, '9 * 90ms = 810ms');
+assert.match(css, /dshspark-classic-thinking 810ms steps\(1,end\) infinite/, '9 * 90ms = 810ms');
+assert.match(css, /dshspark-classic-writing 720ms steps\(1,end\) infinite/, '8 * 90ms = 720ms');
+assert.match(css, /dshspark-classic-waiting 9600ms steps\(1,end\) infinite/, '16 * 600ms');
+assert.match(css, /html\[data-dsh-spark-kind="classic"\]\[data-dsh-spark-activity="waiting"\]/, 'waiting selector');
+assert.match(css, /html\[data-dsh-spark-kind="classic"\]\[data-dsh-spark-activity="writing"\]/, 'writing selector');
 assert.match(css, /dshspark-new 3666\.6\d*ms steps\(1,end\) infinite/, '110 * 33.33ms');
 
 // ---- default + persistence -------------------------------------------------
@@ -172,6 +187,62 @@ assert.equal(store.get('dsh-spark-motion:kind'), 'classic');
 
 exports.setKind('nonsense');
 assert.equal(attributes.get('data-dsh-spark-kind'), 'dsh', 'unknown kinds fall back to dsh');
+
+// ---- activity detection ----------------------------------------------------
+// Drive the stub query surface to reproduce each DSH state and check the mapping.
+function node(attrs, closestResult = null) {
+  return {
+    getAttribute: (k) => attrs[k] ?? null,
+    closest: () => closestResult,
+  };
+}
+
+queryResults = {};
+assert.equal(exports.detectActivity(), 'thinking', 'nothing running -> thinking');
+
+// a normal tool at work -> writing
+queryResults = { '[data-state="running"]': [node({ 'data-tool': 'bash' })] };
+assert.equal(exports.detectActivity(), 'writing', 'tool running -> writing');
+
+// blocked on the user -> waiting
+queryResults = { '[data-state="running"]': [node({ 'data-tool': 'ask_user_question' })] };
+assert.equal(exports.detectActivity(), 'waiting', 'ask_user_question -> waiting');
+
+// ask_user_question wins over sibling tools
+queryResults = {
+  '[data-state="running"]': [node({ 'data-tool': 'bash' }), node({ 'data-tool': 'ask_user_question' })],
+};
+assert.equal(exports.detectActivity(), 'waiting', 'waiting outranks a concurrent tool');
+
+// streaming inside a reasoning row -> thinking
+queryResults = {
+  '[data-state="running"]': [],
+  '[data-streaming]': [node({}, { querySelector: () => ({}) })],
+};
+assert.equal(exports.detectActivity(), 'thinking', 'reasoning stream -> thinking');
+
+// streaming with no reasoning scope -> writing
+queryResults = {
+  '[data-state="running"]': [],
+  '[data-streaming]': [node({}, null)],
+};
+assert.equal(exports.detectActivity(), 'writing', 'answer stream -> writing');
+
+// streaming where closest() finds a thinkBody element -> thinking
+const thinkScope = { querySelector: (sel) => ({ tag: sel }) };
+queryResults = {
+  '[data-state="running"]': [],
+  '[data-streaming]': [node({}, thinkScope)],
+};
+assert.equal(exports.detectActivity(), 'thinking', 'thinkBody scope -> thinking');
+
+// ---- follow switch ---------------------------------------------------------
+assert.equal(exports.ACTIVITIES.join(','), 'thinking,writing,waiting');
+queryResults = {};
+exports.setFollow(false);
+assert.equal(store.get('dsh-spark-motion:follow'), '0', 'follow persists off');
+exports.setFollow(true);
+assert.equal(store.get('dsh-spark-motion:follow'), '1', 'follow persists on');
 
 // ---- icon size -------------------------------------------------------------
 assert.equal(attributes.get('data-dsh-spark-size'), 'm', 'boots on the default size');

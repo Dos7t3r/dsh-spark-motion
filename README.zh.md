@@ -74,6 +74,22 @@ html[data-dsh-spark-kind="classic"] body[data-dsh-claude-style] .dsh-claude-chat
 
 > **关于「自动更新」**：插件跑在浏览器的沙箱里，**没有文件系统权限**，没法自己替换 `node_modules` 里的包。所以这里是「检查 + 提示 + 一键打开更新说明」，真正的升级仍是一条命令（见上方安装步骤）。这是能力边界，不是没做。
 
+## 三态：跟着 DSH 在做什么变（0.5.0）
+
+Claude Desktop 的星芒不是一个动画，而是**每个状态一套**。0.5.0 把其中三套接上了 DSH 的真实活动：
+
+| DSH 正在 | 怎么判定 | 星芒表现 |
+|---|---|---|
+| 静默思考 / 推理流式 | 没有工具在跑，或 `[data-streaming]` 落在思考块里 | **thinking** — 点→绽放→收缩，9 帧 90ms |
+| 跑工具、写文件、出正文 | 任意 `[data-state="running"]`，或正文流式 | **writing** — 密集笔触，8 帧 90ms |
+| 等你回答 / 确认 | `[data-tool="ask_user_question"][data-state="running"]` | **waiting** — 慢速圆润呼吸，16 帧 600ms |
+
+判定全部读 DSH **已经渲染在 DOM 上的信号**（`data-state`、`data-tool`、`data-streaming`、`thinkBody`），按类名**后缀**匹配（构建改 hash 也不怕），不依赖任何内部 API。
+
+设置里有 **跟随活动状态** 开关，默认打开；关掉就固定用「思考」那一套。Claude 新版散点只有一个动画，不受影响。
+
+> 观察器只在你选中「经典星芒」且开启跟随时才挂载，用 `requestAnimationFrame` 合并刷新，闲置时不消耗。
+
 ## 安装
 
 它就是个标准 DSH bundle：一个 `dsh.client` 半 + 一个 `cordis.patch.yml` 行。

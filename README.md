@@ -85,6 +85,27 @@ the settings page.
 > it cannot replace its own files in `node_modules`. This is check + notify + jump to the release notes;
 > the actual upgrade stays one command (see Install above). That is a hard capability limit, not an omission.
 
+## Three states, following what DSH is doing (0.5.0)
+
+Claude Desktop's spark is not one animation — it is one per state. 0.5.0 wires three of them to
+what DSH is actually doing:
+
+| What DSH is doing | How it is detected | What the spark does |
+|---|---|---|
+| Deliberating / reasoning | nothing running, or `[data-streaming]` inside a reasoning block | **thinking** — dot → bloom → contract, 9 frames at 90ms |
+| Running a tool, writing, answering | any `[data-state="running"]`, or an answer streaming in | **writing** — dense strokes, 8 frames at 90ms |
+| Blocked on you | `[data-tool="ask_user_question"][data-state="running"]` | **waiting** — slow even breathing, 16 frames at 600ms |
+
+Everything is read from signals DSH **already renders into the DOM** (`data-state`, `data-tool`,
+`data-streaming`, `thinkBody`), matched on class-name **suffixes** so a rebuild that rehashes names
+does not break it. No internal APIs are touched.
+
+There is a **follow the activity** switch, on by default; turn it off to pin the plain thinking state.
+Claude's current dots have a single animation and ignore the activity axis.
+
+> The observer only attaches while `classic` is selected and following is on, coalesces updates through
+> `requestAnimationFrame`, and costs nothing while idle.
+
 ## Install
 
 The plugin is a normal DSH bundle: a `dsh.client` half plus a `cordis.patch.yml` row.

@@ -13,6 +13,12 @@
  * (container - image), i.e. -(N-1) icon-heights of travel, so p_i maps to exactly
  * -i icon-heights.
  *
+ * Two dimensions drive the rendered mark:
+ *   data-dsh-spark-kind      dsh | classic | new      (which artwork)
+ *   data-dsh-spark-activity  thinking | writing | waiting | any
+ *                                                      (which state of that artwork)
+ * Classic has a state per activity; `new` and `dsh` ignore the activity axis.
+ *
  * Usage: node scripts/build.mjs
  */
 import fs from 'node:fs';
@@ -26,11 +32,24 @@ const readBuf = (p) => fs.readFileSync(path.join(root, p));
 const ID = 'dsh-spark-motion';
 const SPARK_COLOR = '#D97757';
 
-/** Sprite strips: [key, file, frameCount, frameMs] */
+/**
+ * Sprite strips.
+ *
+ * `classic` is the Claude Desktop spark in three of its own states, matched to what
+ * DSH is doing: plain thinking, running a tool / writing output, and waiting on you.
+ * `new` is the 110-frame dot animation, which has no per-activity variants.
+ *
+ * [key, file, frameCount, frameMs, activity]
+ */
 const SOURCES = [
-  ['classic', 'assets/classic-thinking.svg', 9, 90],
-  ['new', 'assets/new-dots.webp', 110, 1000 / 30],
+  ['classic-thinking', 'assets/classic-thinking.svg', 9, 90, 'thinking'],
+  ['classic-writing', 'assets/classic-writing.svg', 8, 90, 'writing'],
+  ['classic-waiting', 'assets/classic-waiting.svg', 16, 600, 'waiting'],
+  ['new', 'assets/new-dots.webp', 110, 1000 / 30, 'any'],
 ];
+
+/** Kinds whose mark is replaced. `dsh` is absent on purpose: it leaves DSH alone. */
+const KINDS = ['classic', 'new'];
 
 const MIME = { '.svg': 'image/svg+xml', '.webp': 'image/webp' };
 const pct = (n) => n.toFixed(4).replace(/\.?0+$/, '');
@@ -48,10 +67,9 @@ function keyframes(name, frames) {
 
 const motion = [];
 const vars = [];
-const durations = {};
-const framesOf = {};
+const strips = [];
 
-for (const [key, file, frames, frameMs] of SOURCES) {
+for (const [key, file, frames, frameMs, activity] of SOURCES) {
   const raw = readBuf(file);
   const ext = path.extname(file);
   // A standalone SVG used as a mask MUST carry xmlns and an intrinsic size; the
@@ -71,8 +89,6 @@ for (const [key, file, frames, frameMs] of SOURCES) {
 
   const uri = `data:${MIME[ext]};base64,${normalized.toString('base64')}`;
   const duration = pct(frames * frameMs);
-  durations[key] = duration;
-  framesOf[key] = frames;
 
   vars.push(`  --dsh-spark-${key}-mask: url("${uri}");`);
   motion.push(keyframes(`dshspark-${key}`, frames));
@@ -82,40 +98,50 @@ for (const [key, file, frames, frameMs] of SOURCES) {
       `-webkit-mask-size:100% ${frames * 100}%;mask-size:100% ${frames * 100}%;` +
       `animation:dshspark-${key} ${duration}ms steps(1,end) infinite}`,
   );
+
+  strips.push({ key, frames, duration, activity, kind: key.startsWith('classic') ? 'classic' : key });
   console.log(
-    `  ${key.padEnd(8)} ${String(frames).padStart(3)} frames  ${frameMs.toFixed(2)}ms  ${(normalized.length / 1024).toFixed(1)}KB`,
+    `  ${key.padEnd(17)} ${String(frames).padStart(3)}f  ${frameMs.toFixed(2)}ms  ${(normalized.length / 1024).toFixed(1)}KB  → ${activity}`,
   );
 }
 
-const kinds = SOURCES.map(([k]) => k);
+/**
+ * One selector per (kind, strip). `new` ignores the activity axis, so it gets a
+ * single rule; classic gets one rule per activity, with `thinking` doubling as the
+ * fallback for any activity we did not model.
+ */
+function selectorFor({ kind, activity }) {
+  const base = `html[data-dsh-spark-kind="${kind}"]`;
+  if (kind === 'new') return `    ${base} [class*="runningIcon"]::before`;
+  if (activity === 'thinking') {
+    return (
+      `    ${base}:not([data-dsh-spark-activity]) [class*="runningIcon"]::before,\n` +
+      `    ${base}[data-dsh-spark-activity="thinking"] [class*="runningIcon"]::before`
+    );
+  }
+  return `    ${base}[data-dsh-spark-activity="${activity}"] [class*="runningIcon"]::before`;
+}
 
-// Hide the shipped whale layers only for the kinds we actually replace.
-const hideSelectors = kinds
-  .flatMap((k) => [
-    `html[data-dsh-spark-kind="${k}"] [class*="runningWhaleAnimated"]`,
-    `html[data-dsh-spark-kind="${k}"] [class*="runningWhaleStill"]`,
-  ])
-  .join(',\n    ');
-
-const beforeSelectors = kinds
-  .map((k) => `html[data-dsh-spark-kind="${k}"] [class*="runningIcon"]::before`)
-  .join(',\n    ');
-
-const perKind = kinds
+const perStrip = strips
   .map(
-    (k) =>
-      `    html[data-dsh-spark-kind="${k}"] [class*="runningIcon"]::before{` +
-      `-webkit-mask-image:var(--dsh-spark-${k}-mask);mask-image:var(--dsh-spark-${k}-mask);` +
-      `-webkit-mask-size:100% ${framesOf[k] * 100}%;mask-size:100% ${framesOf[k] * 100}%;` +
-      `animation:dshspark-${k} ${durations[k]}ms steps(1,end) infinite}`,
+    (strip) =>
+      `${selectorFor(strip)}{` +
+      `-webkit-mask-image:var(--dsh-spark-${strip.key}-mask);mask-image:var(--dsh-spark-${strip.key}-mask);` +
+      `-webkit-mask-size:100% ${strip.frames * 100}%;mask-size:100% ${strip.frames * 100}%;` +
+      `animation:dshspark-${strip.key} ${strip.duration}ms steps(1,end) infinite}`,
   )
   .join('\n');
 
-// Coexistence with the dsh-claude-style skin. With brand=claude that skin hides
-// DSH's own running icon and draws its own four-dot orbit loader in the same row;
-// painting into a display:none element does nothing. While one of our kinds is
-// active we re-open that slot and retire the skin's imitation. For kind="dsh" we
-// stay out of the way entirely, so the skin still wins.
+// Hide the shipped whale layers only for the kinds we actually replace.
+const hideSelectors = KINDS.flatMap((k) => [
+  `html[data-dsh-spark-kind="${k}"] [class*="runningWhaleAnimated"]`,
+  `html[data-dsh-spark-kind="${k}"] [class*="runningWhaleStill"]`,
+]).join(',\n    ');
+
+const beforeSelectors = KINDS.map(
+  (k) => `html[data-dsh-spark-kind="${k}"] [class*="runningIcon"]::before`,
+).join(',\n    ');
+
 // Icon box sizing. DSH draws the indicator at calc(14px + font delta), which reads
 // small beside the status text; these let the mark grow without touching anything
 // else. Applied only for our kinds, so "DeepSeek original" keeps DSH's own size.
@@ -126,20 +152,23 @@ const SPARK_SIZES = [
   ['xl', 28],
 ];
 const sizeRules = `${SPARK_SIZES.map(([k, px]) => `html[data-dsh-spark-size="${k}"]{--dsh-spark-box:${px}px}`).join('\n')}
-${kinds.map((k) => `html[data-dsh-spark-kind="${k}"] [class*="runningIcon"]`).join(',\n')}{
+${KINDS.map((k) => `html[data-dsh-spark-kind="${k}"] [class*="runningIcon"]`).join(',\n')}{
   width:var(--dsh-spark-box,20px)!important;
   height:var(--dsh-spark-box,20px)!important;
   min-width:var(--dsh-spark-box,20px)!important;
   min-height:var(--dsh-spark-box,20px)!important;
 }`;
 
+// Coexistence with the dsh-claude-style skin. With brand=claude that skin hides
+// DSH's own running icon and draws its own four-dot orbit loader in the same row;
+// painting into a display:none element does nothing. While one of our kinds is
+// active we re-open that slot and retire the skin's imitation. For kind="dsh" we
+// stay out of the way entirely, so the skin still wins.
 const claudeStyleCompat = `@media (prefers-reduced-motion: no-preference){
-${kinds
-  .map(
-    (k) => `  html[data-dsh-spark-kind="${k}"] body[data-dsh-claude-style] [data-dsh-claude-part~="running-icon"]{display:inline-flex!important}
+${KINDS.map(
+  (k) => `  html[data-dsh-spark-kind="${k}"] body[data-dsh-claude-style] [data-dsh-claude-part~="running-icon"]{display:inline-flex!important}
   html[data-dsh-spark-kind="${k}"] body[data-dsh-claude-style] .dsh-claude-chat-wait-loader{display:none!important}`,
-  )
-  .join('\n')}
+).join('\n')}
 }`;
 
 const css = `:root{
@@ -165,7 +194,7 @@ ${motion.join('\n')}
       -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
       -webkit-mask-position:0 0;mask-position:0 0;
     }
-${perKind}
+${perStrip}
   }
 }
 
