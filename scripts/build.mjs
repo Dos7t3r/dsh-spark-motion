@@ -46,6 +46,8 @@ const SOURCES = [
   ['classic-writing', 'assets/classic-writing.svg', 8, 90, 'writing'],
   ['classic-waiting', 'assets/classic-waiting.svg', 16, 600, 'waiting'],
   ['new', 'assets/new-dots.webp', 110, 1000 / 30, 'any'],
+  // One-shot: plays once when the mark is clicked, then hands back to the loop.
+  ['classic-tickle', 'assets/classic-tickle.svg', 7, 40, 'tickle'],
 ];
 
 /** Kinds whose mark is replaced. `dsh` is absent on purpose: it leaves DSH alone. */
@@ -122,7 +124,10 @@ function selectorFor({ kind, activity }) {
   return `    ${base}[data-dsh-spark-activity="${activity}"] [class*="runningIcon"]::before`;
 }
 
-const perStrip = strips
+const loops = strips.filter((strip) => strip.activity !== 'tickle');
+const tickle = strips.filter((strip) => strip.activity === 'tickle');
+
+const perStrip = loops
   .map(
     (strip) =>
       `${selectorFor(strip)}{` +
@@ -141,6 +146,20 @@ const hideSelectors = KINDS.flatMap((k) => [
 const beforeSelectors = KINDS.map(
   (k) => `html[data-dsh-spark-kind="${k}"] [class*="runningIcon"]::before`,
 ).join(',\n    ');
+
+// Click-to-tickle. The classic spark used to shrink once when clicked; reproduce it
+// by swapping the loop for a one-shot run of the 7-frame tickle strip. The attribute
+// is set for one animation length (7 * 40ms + slack) and then removed, which hands
+// the mark back to whichever loop the current activity selected.
+const tickleRules = tickle
+  .map(
+    (strip) =>
+      `html[data-dsh-spark-kind="classic"][data-dsh-spark-tickle] [class*="runningIcon"]::before{` +
+      `-webkit-mask-image:var(--dsh-spark-${strip.key}-mask);mask-image:var(--dsh-spark-${strip.key}-mask);` +
+      `-webkit-mask-size:100% ${strip.frames * 100}%;mask-size:100% ${strip.frames * 100}%;` +
+      `animation:dshspark-${strip.key} ${strip.duration}ms steps(1,end) 1!important}`,
+  )
+  .join('\n');
 
 // Icon box sizing. DSH draws the indicator at calc(14px + font delta), which reads
 // small beside the status text; these let the mark grow without touching anything
@@ -201,6 +220,8 @@ ${perStrip}
 ${sizeRules}
 
 ${claudeStyleCompat}
+
+${tickleRules}
 
 ${read('src/section.css')}
 `;

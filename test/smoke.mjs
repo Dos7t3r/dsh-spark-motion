@@ -33,6 +33,8 @@ const document = {
   getElementById: () => null,
   createElement: () => ({ dataset: {}, textContent: '', id: '' }),
   querySelectorAll: (selector) => queryResults[selector] ?? [],
+  listeners: [],
+  addEventListener: (type, fn, capture) => document.listeners.push({ type, fn, capture }),
 };
 
 const window = {
@@ -41,6 +43,12 @@ const window = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
   },
+  // Run the frame callback immediately so the two-frame restart is observable.
+  requestAnimationFrame: (fn) => {
+    fn(0);
+    return 1;
+  },
+  open: () => {},
 };
 
 let fetchImpl = async () => ({ ok: false, status: 404, json: async () => null });
@@ -50,7 +58,25 @@ const fetchStub = (url, init) => {
   return fetchImpl(String(url), init);
 };
 
-vm.runInNewContext(code, { window, document, console, fetch: fetchStub });
+// The sandbox sees no host globals, so hand it timers explicitly (the plugin clears
+// the tickle attribute after the animation).
+const timers = new Map();
+let timerId = 0;
+const setTimeoutStub = (fn, ms) => {
+  timerId += 1;
+  timers.set(timerId, { fn, ms });
+  return timerId;
+};
+const clearTimeoutStub = (id) => timers.delete(id);
+
+vm.runInNewContext(code, {
+  window,
+  document,
+  console,
+  fetch: fetchStub,
+  setTimeout: setTimeoutStub,
+  clearTimeout: clearTimeoutStub,
+});
 
 const mod = window.__module;
 assert.ok(mod, 'bundle must call window.__ModuleLoader__.load');
@@ -121,13 +147,13 @@ assert.match(css, /runningWhaleStill/, 'must hide the shipped still whale');
 assert.match(css, /data-dsh-spark-kind="classic"/, 'must scope by kind attribute');
 assert.match(css, /data-dsh-spark-kind="new"/, 'must scope by kind attribute');
 assert.match(css, /prefers-reduced-motion: no-preference/, 'must respect reduced motion');
-for (const name of ['classic-thinking', 'classic-writing', 'classic-waiting', 'new']) {
+for (const name of ['classic-thinking', 'classic-writing', 'classic-waiting', 'classic-tickle', 'new']) {
   assert.match(css, new RegExp(`@keyframes dshspark-${name}`), `needs ${name} keyframes`);
 }
 
 // embedded assets
 const dataUris = css.match(/data:image\/(svg\+xml|webp);base64,[A-Za-z0-9+/=]+/g) ?? [];
-assert.equal(dataUris.length, 4, 'all four sprite strips must be inlined, and nothing else');
+assert.equal(dataUris.length, 5, 'all five sprite strips must be inlined, and nothing else');
 assert.ok(
   dataUris.some((u) => u.startsWith('data:image/svg+xml')),
   'classic spark ships as SVG',
@@ -162,6 +188,7 @@ function checkKeyframes(name, frames) {
 checkKeyframes('dshspark-classic-thinking', 9);
 checkKeyframes('dshspark-classic-writing', 8);
 checkKeyframes('dshspark-classic-waiting', 16);
+checkKeyframes('dshspark-classic-tickle', 7);
 checkKeyframes('dshspark-new', 110);
 
 // mask-size must be N * 100%
@@ -243,6 +270,42 @@ exports.setFollow(false);
 assert.equal(store.get('dsh-spark-motion:follow'), '0', 'follow persists off');
 exports.setFollow(true);
 assert.equal(store.get('dsh-spark-motion:follow'), '1', 'follow persists on');
+
+// ---- click-to-tickle -------------------------------------------------------
+assert.match(css, /data-dsh-spark-tickle/, 'tickle attribute selector present');
+assert.match(
+  css,
+  /dshspark-classic-tickle 280ms steps\(1,end\) 1!important/,
+  'tickle must run once and outrank the loop',
+);
+assert.match(css, /mask-size:100% 700%/, 'tickle strip is 7 icon-heights');
+
+// bound once, in the capture phase so DSH handlers cannot swallow it
+const clicks = document.listeners.filter((l) => l.type === 'click');
+assert.equal(clicks.length, 1, 'exactly one click delegate');
+assert.equal(clicks[0].capture, true, 'must listen in the capture phase');
+
+// selecting dsh must not tickle
+exports.setKind('dsh');
+exports.triggerTickle();
+assert.equal(attributes.has('data-dsh-spark-tickle'), false, 'no tickle when DSH owns the mark');
+
+// selecting classic arms it
+exports.setKind('classic');
+exports.triggerTickle();
+assert.equal(attributes.has('data-dsh-spark-tickle'), true, 'tickle sets the attribute');
+assert.equal(exports.TICKLE_MS, 280, '7 frames * 40ms');
+
+// a click on the mark, delegated, reaches the trigger
+attributes.delete('data-dsh-spark-tickle');
+const mark = { closest: () => ({ tag: 'runningIcon' }) };
+clicks[0].fn({ target: mark });
+assert.equal(attributes.has('data-dsh-spark-tickle'), true, 'clicking the mark tickles it');
+
+// a click elsewhere does not
+attributes.delete('data-dsh-spark-tickle');
+clicks[0].fn({ target: { closest: () => null } });
+assert.equal(attributes.has('data-dsh-spark-tickle'), false, 'clicks elsewhere are ignored');
 
 // ---- icon size -------------------------------------------------------------
 assert.equal(attributes.get('data-dsh-spark-size'), 'm', 'boots on the default size');

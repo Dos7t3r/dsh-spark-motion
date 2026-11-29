@@ -106,6 +106,21 @@ Claude's current dots have a single animation and ignore the activity axis.
 > The observer only attaches while `classic` is selected and following is on, coalesces updates through
 > `requestAnimationFrame`, and costs nothing while idle.
 
+## Click it and it flinches (0.6.0)
+
+In the original Claude Desktop, clicking the working mark fired a **tickle** — the spark shrank in
+one sharp pulse and sprang back. 0.6.0 brings that back:
+
+- Click the mark in the running row → plays the `tickle` strip (7 frames at 40ms, 280ms total), then
+  hands control back to whichever loop is current
+- Repeated clicks replay it; the attribute is cleared and re-set across two frames so a running
+  animation is not silently ignored
+- Only for **Claude classic spark** — neither the original nor the dots have this strip
+- Bound as a **capture-phase** delegate, so DSH's own click handling cannot swallow it
+
+Same source as everything else: the original sprite frames from the shipped bundle, not a hand-drawn
+approximation.
+
 ## Install
 
 The plugin is a normal DSH bundle: a `dsh.client` half plus a `cordis.patch.yml` row.

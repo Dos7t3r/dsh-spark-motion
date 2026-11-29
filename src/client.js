@@ -7,6 +7,8 @@ const STORAGE_KEY = "dsh-spark-motion:kind";
 const SIZE_ATTR = "data-dsh-spark-size";
 const SIZE_KEY = "dsh-spark-motion:size";
 const ACTIVITY_ATTR = "data-dsh-spark-activity";
+const TICKLE_ATTR = "data-dsh-spark-tickle";
+const TICKLE_MS = 280;
 const FOLLOW_KEY = "dsh-spark-motion:follow";
 const KINDS = ["dsh", "classic", "new"];
 /** The classic spark has a state per activity; `new` has a single one. */
@@ -40,6 +42,8 @@ const listeners = new Set();
 
 let observer = null;
 let rafId = 0;
+let tickleTimer = 0;
+let clickBound = false;
 
 function normalize(kind) {
   return KINDS.indexOf(kind) === -1 ? "dsh" : kind;
@@ -150,6 +154,56 @@ function syncObserver() {
   }
 }
 
+/**
+ * Play the one-shot tickle: the classic mark shrinks once, the way it did when the
+ * icon was clicked in Claude Desktop.
+ *
+ * The attribute is cleared and re-set across two frames so a repeated click restarts
+ * the animation instead of being ignored (CSS will not replay a running animation).
+ */
+function triggerTickle() {
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  if (!root || current !== "classic") return;
+
+  const raf =
+    typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame
+      : function (fn) {
+          return setTimeout(fn, 16);
+        };
+
+  root.removeAttribute(TICKLE_ATTR);
+  raf(function () {
+    raf(function () {
+      root.setAttribute(TICKLE_ATTR, "");
+    });
+  });
+
+  if (tickleTimer) clearTimeout(tickleTimer);
+  tickleTimer = setTimeout(function () {
+    tickleTimer = 0;
+    if (root) root.removeAttribute(TICKLE_ATTR);
+  }, TICKLE_MS + 40);
+}
+
+/** One capture-phase delegate: the mark is rendered by DSH, not by us. */
+function bindTickle() {
+  if (clickBound || typeof document === "undefined") return;
+  clickBound = true;
+  document.addEventListener(
+    "click",
+    function (event) {
+      if (current !== "classic") return;
+      const target = event.target;
+      if (!target || typeof target.closest !== "function") return;
+      const icon = target.closest('[class*="runningIcon"]');
+      if (!icon) return;
+      triggerTickle();
+    },
+    true,
+  );
+}
+
 function readStored() {
   try {
     return normalize(window.localStorage.getItem(STORAGE_KEY));
@@ -208,6 +262,7 @@ function paint(kind) {
   } else if (root) {
     root.removeAttribute(ACTIVITY_ATTR);
   }
+  if (root) root.removeAttribute(TICKLE_ATTR);
 }
 
 function paintSize(size) {
@@ -620,6 +675,7 @@ function SparkSection() {
 
 function apply(ctx) {
   ensureStyle();
+  bindTickle();
   currentFollow = readStoredFollow();
   paint(readStored());
   paintSize(readStoredSize());
@@ -647,6 +703,8 @@ exports.SIZES = SIZES;
 exports.setFollow = setFollow;
 exports.ACTIVITIES = ACTIVITIES;
 exports.detectActivity = detectActivity;
+exports.triggerTickle = triggerTickle;
+exports.TICKLE_MS = TICKLE_MS;
 exports.KINDS = KINDS;
 exports.VERSION = VERSION;
 exports.REPO_URL = REPO_URL;
